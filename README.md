@@ -17,8 +17,16 @@ Optional: `audience`, `campaign_goal` (or `goal`), `revenue` (or `conversion_val
 
 The app recognizes several common alternative column names. ROI is calculated as
 `(revenue - spend) / spend * 100`. Without revenue/conversion value, ROI is marked
-unavailable rather than guessed. Currency is displayed in USD; change formatting if
-your source data uses another currency.
+unavailable rather than guessed.
+
+Use the sidebar currency selector to label amounts as USD, EUR, GBP, CAD, or AUD.
+This changes formatting only and does not convert values; use one currency throughout
+the uploaded file. Numeric values should use a period as the decimal separator and
+commas only as thousands separators. Rows with invalid dates or required numeric
+values, or with negative spend/clicks/conversions, are removed with a warning. Exact
+duplicate rows are also removed with a warning; rows that differ are retained. Negative
+revenue is allowed to represent refunds or adjustments. CPC and CPA display `N/A` when
+clicks or conversions are zero.
 
 ## Views and behavior
 - Overview: spend, clicks, conversions, cost per click, cost per conversion, ROI (when possible), and spend-versus-conversions trend.

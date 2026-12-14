@@ -20,6 +20,11 @@ ALIASES = {
     "revenue": ["revenue", "conversion_value", "sales", "attributed_revenue", "value"],
 }
 
+CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "CAD": "CA$", "AUD": "A$"}
+
+def format_currency(value, currency):
+    return f"{CURRENCY_SYMBOLS[currency]}{value:,.2f}"
+
 def normalize_columns(frame):
     frame = frame.copy()
     normalized = {str(c).strip().lower().replace(" ", "_"): c for c in frame.columns}
@@ -33,42 +38,60 @@ def normalize_columns(frame):
 
 def prepare_data(frame):
     df = normalize_columns(frame)
+    warnings = []
     required = ["date", "platform", "campaign", "spend", "clicks", "conversions"]
     missing = [c for c in required if c not in df.columns]
     if missing:
-        return None, missing
+        return None, missing, warnings
     if "audience" not in df: df["audience"] = "Unspecified"
     if "campaign_goal" not in df: df["campaign_goal"] = "Unspecified"
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     for c in ["spend", "clicks", "conversions"]:
-        df[c] = pd.to_numeric(df[c].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+        cleaned = df[c].astype(str).str.replace(r"[^0-9,.\-]", "", regex=True).str.replace(",", "", regex=False)
+        df[c] = pd.to_numeric(cleaned, errors="coerce")
     if "revenue" in df:
-        df["revenue"] = pd.to_numeric(df["revenue"].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-    df = df.dropna(subset=["date", "spend", "clicks", "conversions"])
+        cleaned = df["revenue"].astype(str).str.replace(r"[^0-9,.\-]", "", regex=True).str.replace(",", "", regex=False)
+        df["revenue"] = pd.to_numeric(cleaned, errors="coerce")
     df["platform"] = df["platform"].astype(str).str.strip()
-    return df, []
+    invalid_mask = df[["date", "spend", "clicks", "conversions"]].isna().any(axis=1)
+    invalid_count = int(invalid_mask.sum())
+    if invalid_count:
+        warnings.append(f"Removed {invalid_count} row(s) with invalid dates or required numeric values.")
+    df = df.loc[~invalid_mask].copy()
 
-def metrics(df):
+    negative_mask = df[["spend", "clicks", "conversions"]].lt(0).any(axis=1)
+    negative_count = int(negative_mask.sum())
+    if negative_count:
+        warnings.append(f"Removed {negative_count} row(s) with negative spend, clicks, or conversions.")
+    df = df.loc[~negative_mask].copy()
+
+    duplicate_count = int(df.duplicated().sum())
+    if duplicate_count:
+        warnings.append(f"Removed {duplicate_count} exact duplicate row(s); rows with different values are kept.")
+        df = df.drop_duplicates(keep="first")
+    return df.reset_index(drop=True), [], warnings
+
+def metrics(df, currency):
     spend = df["spend"].sum()
     clicks = df["clicks"].sum()
     conv = df["conversions"].sum()
-    ctr = clicks / max(1, clicks) if False else (clicks / max(1, df.get("impressions", pd.Series([0])).sum()))
-    cpc = spend / clicks if clicks else 0
-    cpa = spend / conv if conv else 0
-    out = {"Spend": f"${spend:,.2f}", "Clicks": f"{clicks:,.0f}", "Conversions": f"{conv:,.0f}", "Cost / conversion": f"${cpa:,.2f}", "Cost / click": f"${cpc:,.2f}"}
+    cpc = format_currency(spend / clicks, currency) if clicks else "N/A"
+    cpa = format_currency(spend / conv, currency) if conv else "N/A"
+    out = {"Spend": format_currency(spend, currency), "Clicks": f"{clicks:,.0f}", "Conversions": f"{conv:,.0f}", "Cost / conversion": cpa, "Cost / click": cpc}
     if "revenue" in df.columns and df["revenue"].notna().any():
         revenue = df["revenue"].sum()
-        out["Revenue"] = f"${revenue:,.2f}"
-        out["ROI"] = f"{((revenue-spend)/spend*100):,.1f}%" if spend else "—"
-        out["ROAS"] = f"{(revenue/spend):,.2f}x" if spend else "—"
+        out["Revenue"] = format_currency(revenue, currency)
+        out["ROI"] = f"{((revenue-spend)/spend*100):,.1f}%" if spend else "N/A"
+        out["ROAS"] = f"{(revenue/spend):,.2f}x" if spend else "N/A"
     else:
-        out["ROI"] = "Not available"
+        out["ROI"] = "N/A"
     return out
 
 with st.sidebar:
     st.header("Data")
     uploaded = st.file_uploader("Upload campaign CSV", type=["csv"])
     st.caption("Expected fields: date, platform, campaign, spend, clicks, conversions. Audience and campaign_goal are optional. Add revenue to calculate ROI.")
+    currency = st.selectbox("Currency used in the CSV", list(CURRENCY_SYMBOLS), help="Changes display formatting only; it does not convert values. Use one currency throughout the file.")
     demo = st.toggle("Use built-in demo data", value=uploaded is None)
 
 if uploaded is not None:
@@ -96,11 +119,13 @@ else:
     st.info("Upload a campaign CSV or switch on the built-in demo data to explore the dashboard.")
     st.stop()
 
-df, missing = prepare_data(raw)
+df, missing, data_warnings = prepare_data(raw)
 if missing:
     st.error("Missing required columns: " + ", ".join(missing))
     st.markdown("Please include date, platform/channel, campaign, spend, clicks, and conversions. Column names such as `cost` or `ad_platform` are also recognized.")
     st.stop()
+for message in data_warnings:
+    st.warning(message)
 if df.empty:
     st.warning("The file loaded, but no rows had valid dates and numeric spend/clicks/conversions.")
     st.stop()
@@ -137,38 +162,38 @@ tab_overview, tab_platform, tab_campaign, tab_time = st.tabs(["Overview", "Platf
 
 with tab_overview:
     st.subheader("Performance overview")
-    vals = metrics(filtered)
+    vals = metrics(filtered, currency)
     preferred = ["Spend", "Clicks", "Conversions", "ROI", "Revenue", "Cost / conversion", "Cost / click", "ROAS"]
     items = [(k, vals[k]) for k in preferred if k in vals]
     cols = st.columns(min(4, len(items)))
     for i, (label, value) in enumerate(items):
         cols[i % len(cols)].metric(label, value)
-    st.caption("ROI = (attributed revenue − ad spend) ÷ ad spend. ROI is shown only when the CSV includes revenue or conversion value.")
+    st.caption("ROI = (attributed revenue − ad spend) ÷ ad spend. ROI is shown only when the CSV includes revenue or conversion value. Negative revenue is allowed for refunds or adjustments.")
     daily = filtered.groupby("date", as_index=False).agg(spend=("spend","sum"), conversions=("conversions","sum"))
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=daily["date"], y=daily["spend"], name="Spend ($)", yaxis="y"))
+    fig.add_trace(go.Bar(x=daily["date"], y=daily["spend"], name=f"Spend ({currency})", yaxis="y"))
     fig.add_trace(go.Scatter(x=daily["date"], y=daily["conversions"], name="Conversions", mode="lines+markers", yaxis="y2"))
-    fig.update_layout(title="Spend vs. conversions over time", xaxis_title="Date", yaxis=dict(title="Spend ($)"), yaxis2=dict(title="Conversions", overlaying="y", side="right"), legend_title="Metric")
-    st.plotly_chart(fig, use_container_width=True)
+    fig.update_layout(title="Spend vs. conversions over time", xaxis_title="Date", yaxis=dict(title=f"Spend ({currency})"), yaxis2=dict(title="Conversions", overlaying="y", side="right"), legend_title="Metric")
+    st.plotly_chart(fig, width="stretch")
     if "revenue" in filtered and filtered["revenue"].notna().any():
         st.subheader("Return by channel")
         by_channel = filtered.groupby("platform", as_index=False).agg(spend=("spend","sum"), revenue=("revenue","sum"))
         by_channel["ROI (%)"] = ((by_channel["revenue"]-by_channel["spend"])/by_channel["spend"]*100).where(by_channel["spend"] != 0)
-        st.plotly_chart(px.bar(by_channel, x="platform", y="ROI (%)", title="ROI by channel (%)"), use_container_width=True)
+        st.plotly_chart(px.bar(by_channel, x="platform", y="ROI (%)", title="ROI by channel (%)"), width="stretch")
 
 with tab_platform:
     st.subheader("Platform comparison")
     by_platform = filtered.groupby("platform", as_index=False).agg(spend=("spend","sum"), clicks=("clicks","sum"), conversions=("conversions","sum"))
-    by_platform["Cost per click ($)"] = by_platform["spend"] / by_platform["clicks"].replace(0, pd.NA)
-    by_platform["Cost per conversion ($)"] = by_platform["spend"] / by_platform["conversions"].replace(0, pd.NA)
+    by_platform[f"Cost per click ({currency})"] = by_platform["spend"] / by_platform["clicks"].replace(0, pd.NA)
+    by_platform[f"Cost per conversion ({currency})"] = by_platform["spend"] / by_platform["conversions"].replace(0, pd.NA)
     if "revenue" in filtered and filtered["revenue"].notna().any():
         rev = filtered.groupby("platform", as_index=False)["revenue"].sum()
         by_platform = by_platform.merge(rev, on="platform")
         by_platform["ROI (%)"] = ((by_platform["revenue"]-by_platform["spend"])/by_platform["spend"]*100).where(by_platform["spend"] != 0)
     c1, c2 = st.columns(2)
-    c1.plotly_chart(px.bar(by_platform, x="platform", y="spend", title="Spend by platform ($)"), use_container_width=True)
-    c2.plotly_chart(px.bar(by_platform, x="platform", y="conversions", title="Conversions by platform"), use_container_width=True)
-    st.dataframe(by_platform, use_container_width=True, hide_index=True)
+    c1.plotly_chart(px.bar(by_platform, x="platform", y="spend", title=f"Spend by platform ({currency})"), width="stretch")
+    c2.plotly_chart(px.bar(by_platform, x="platform", y="conversions", title="Conversions by platform"), width="stretch")
+    st.dataframe(by_platform, width="stretch", hide_index=True)
 
 with tab_campaign:
     st.subheader("Campaign details")
@@ -179,19 +204,19 @@ with tab_campaign:
     if details.empty:
         st.info("No campaigns match your search.")
     else:
-        st.dataframe(details.sort_values("date", ascending=False), use_container_width=True, hide_index=True)
+        st.dataframe(details.sort_values("date", ascending=False), width="stretch", hide_index=True)
         st.download_button("Download filtered campaign data", details.to_csv(index=False).encode("utf-8"), "filtered_campaigns.csv", "text/csv")
 
 with tab_time:
     st.subheader("Time-series exploration")
     metric_options = ["spend", "clicks", "conversions"]
     if "revenue" in filtered and filtered["revenue"].notna().any(): metric_options.append("revenue")
-    metric_choice = st.selectbox("Metric", metric_options, format_func=lambda x: {"spend":"Spend ($)","clicks":"Clicks","conversions":"Conversions","revenue":"Revenue ($)"}[x])
+    metric_choice = st.selectbox("Metric", metric_options, format_func=lambda x: {"spend":f"Spend ({currency})","clicks":"Clicks","conversions":"Conversions","revenue":f"Revenue ({currency})"}[x])
     grain = st.radio("Time grouping", ["Daily", "Weekly", "Monthly"], horizontal=True)
     series = filtered.set_index("date").groupby("platform")[metric_choice].resample({"Daily":"D","Weekly":"W","Monthly":"MS"}[grain]).sum().reset_index()
-    st.plotly_chart(px.line(series, x="date", y=metric_choice, color="platform", markers=True, title=f"{metric_choice.title()} by platform ({grain.lower()})"), use_container_width=True)
+    st.plotly_chart(px.line(series, x="date", y=metric_choice, color="platform", markers=True, title=f"{metric_choice.title()} by platform ({grain.lower()})"), width="stretch")
     total_series = filtered.set_index("date")[metric_choice].resample({"Daily":"D","Weekly":"W","Monthly":"MS"}[grain]).sum().reset_index()
-    st.plotly_chart(px.area(total_series, x="date", y=metric_choice, title=f"Total {metric_choice.title()} over time"), use_container_width=True)
+    st.plotly_chart(px.area(total_series, x="date", y=metric_choice, title=f"Total {metric_choice.title()} over time"), width="stretch")
 
 st.divider()
 st.caption("Demo data is illustrative, not actual advertising results. Replace it with your campaign export for real analysis.")

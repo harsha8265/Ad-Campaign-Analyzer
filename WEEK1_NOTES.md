@@ -20,7 +20,9 @@ Only prompts visible in the current conversation are recorded here. The original
 
 - No dashboard runtime failure was reported in this conversation.
 - The email prompt is Streamlit's optional first-run onboarding, not an email request from this app; leaving it blank is sufficient.
-- Code-review finding: `metrics()` calculates a click-through-rate value but never displays or uses it. The required CSV schema does not include impressions, so a meaningful CTR cannot currently be calculated. This is recorded as follow-up work, not a confirmed user-facing failure.
+- Code-review finding, now addressed: an unused CTR calculation was removed because the input schema does not include impressions. CTR remains unavailable until impressions are added and validated.
+- Code-review findings, now addressed: summary CPC/CPA use `N/A` for zero denominators; negative spend/click/conversion rows and exact duplicate rows are removed with warnings; a currency selector supports display labels for USD, EUR, GBP, CAD, and AUD without doing currency conversion.
+- Remaining data limitation: non-identical rows that may be business-level duplicates are retained because a campaign can legitimately have multiple audience or segment records on the same date. Negative revenue is retained for refunds or adjustments.
 
 ## Iterations
 
@@ -28,6 +30,8 @@ Only prompts visible in the current conversation are recorded here. The original
 2. Confirmed the documented launch command is `streamlit run app.py` from the project directory; the venv Python can also invoke Streamlit directly.
 3. Identified the email prompt as optional Streamlit onboarding.
 4. Added this prompt, issue, iteration, and deliverable record without changing dashboard behavior.
+5. Removed the unused CTR calculation, changed zero-denominator summary ratios to `N/A`, added source-currency display selection, and added warnings for negative spend/click/conversion rows and exact duplicate rows.
+6. Replaced deprecated Streamlit `use_container_width` arguments with `width="stretch"` and verified the app starts without those warnings.
 
 ## Submission Status
 
